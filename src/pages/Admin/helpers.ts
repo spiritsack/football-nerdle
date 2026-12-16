@@ -1,6 +1,7 @@
 import type { Player } from "../../types";
 import type { DayState, ScheduleOp } from "./types";
 import { formatLocalDate } from "../../utils/dates";
+import { REPEAT_COOLDOWN_DAYS, orderRepeatCandidateIds } from "../../api/dailyFallback";
 
 /**
  * Local `YYYY-MM-DD` days from `daysBack` days before `now` up to (not including)
@@ -114,4 +115,37 @@ export function reshuffleSuggestions(
     if (day.date < today || day.assignedPlayer) return day;
     return { ...day, suggestion: shuffled[idx++] ?? null };
   });
+}
+
+/**
+ * Player ids the schedule may suggest for open days. While any seed is unused,
+ * that is the unused seeds. Once every seed has been used, it is the same
+ * repeat candidates the daily auto-pick uses: earlier daily players, minus the
+ * players of the most recent days (`orderRepeatCandidateIds`).
+ */
+export function getSuggestionPoolIds(
+  seedIds: string[],
+  rows: { date: string; player_id: string }[],
+  random: () => number = Math.random,
+): { ids: string[]; repeats: boolean } {
+  const usedIds = new Set(rows.map((r) => r.player_id));
+  const unusedSeeds = seedIds.filter((id) => !usedIds.has(id));
+  if (unusedSeeds.length > 0) return { ids: unusedSeeds, repeats: false };
+  return { ids: orderRepeatCandidateIds(rows, REPEAT_COOLDOWN_DAYS, random), repeats: true };
+}
+
+/** Pool players not yet assigned to any listed day (an approved player leaves the pool). */
+export function availableSuggestions(pool: Player[], days: DayState[]): Player[] {
+  const assigned = new Set(days.flatMap((d) => (d.assignedPlayer ? [d.assignedPlayer.id] : [])));
+  return pool.filter((p) => !assigned.has(p.id));
+}
+
+/** A random pool player whose id is not in `exclude`, or null if none is left. */
+export function pickSuggestion(
+  pool: Player[],
+  exclude: Set<string>,
+  random: () => number = Math.random,
+): Player | null {
+  const left = pool.filter((p) => !exclude.has(p.id));
+  return left.length > 0 ? left[Math.floor(random() * left.length)] : null;
 }

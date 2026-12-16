@@ -1,5 +1,9 @@
 import { describe, it, expect } from "vitest";
-import { reshuffleSuggestions, reorderList, movePlayerBetweenDays, getDateRange } from "../pages/Admin/helpers";
+import {
+  reshuffleSuggestions, reorderList, movePlayerBetweenDays, getDateRange,
+  getSuggestionPoolIds, availableSuggestions, pickSuggestion,
+} from "../pages/Admin/helpers";
+import { REPEAT_COOLDOWN_DAYS } from "../api/dailyFallback";
 import type { DayState } from "../pages/Admin/types";
 import type { Player } from "../types";
 
@@ -185,5 +189,43 @@ describe("getDateRange", () => {
 
   it("returns an empty list for an empty range", () => {
     expect(getDateRange(0, 0, new Date(2026, 9, 22, 0, 30))).toEqual([]);
+  });
+});
+
+describe("getSuggestionPoolIds", () => {
+  const rows = (ids: string[]) =>
+    ids.map((player_id, i) => ({ date: `2026-01-${String(i + 1).padStart(2, "0")}`, player_id }));
+
+  it("offers the unused seeds while any are left", () => {
+    expect(getSuggestionPoolIds(["s1", "s2", "s3"], rows(["s2"]))).toEqual({ ids: ["s1", "s3"], repeats: false });
+  });
+
+  it("offers earlier daily players, minus the cooldown days, once every seed is used", () => {
+    // 25 days: the oldest 5 players are outside the 20-day cooldown; "x" is an admin-picked non-seed
+    const history = ["x", "s1", "s2", "s3", "s4", ...Array.from({ length: 20 }, (_, i) => `r${i}`)];
+    const seeds = ["s1", "s2", "s3", "s4", ...Array.from({ length: 20 }, (_, i) => `r${i}`)];
+    const { ids, repeats } = getSuggestionPoolIds(seeds, rows(history), () => 0);
+    expect(repeats).toBe(true);
+    expect([...ids].sort()).toEqual(["s1", "s2", "s3", "s4", "x"]);
+    expect(REPEAT_COOLDOWN_DAYS).toBe(20);
+  });
+});
+
+describe("availableSuggestions", () => {
+  it("drops pool players already assigned to a day", () => {
+    const pool = [player("a"), player("b"), player("c")];
+    const days = [day("2026-06-10", player("b")), day("2026-06-11", null, player("c"))];
+    expect(availableSuggestions(pool, days).map((p) => p.id)).toEqual(["a", "c"]);
+  });
+});
+
+describe("pickSuggestion", () => {
+  it("picks a player not excluded", () => {
+    const pool = [player("a"), player("b"), player("c")];
+    expect(pickSuggestion(pool, new Set(["a", "b"]))?.id).toBe("c");
+  });
+
+  it("returns null when every player is excluded", () => {
+    expect(pickSuggestion([player("a")], new Set(["a"]))).toBeNull();
   });
 });

@@ -3,7 +3,10 @@ import { SEED_PLAYERS } from "../../data/seedPlayers";
 import { getAllScheduledDays } from "../../api/dailySchedule";
 import { upsertSchedule, deleteSchedule, getScheduleRange, getPlayerThumbnails, getPlayersByIds, uploadPlayerThumbnail } from "../../api/adminApi";
 import { SCHEDULE_DAYS_AHEAD, SCHEDULE_DAYS_BACK } from "./constants";
-import { reshuffleSuggestions, movePlayerBetweenDays, getDateRange } from "./helpers";
+import {
+  reshuffleSuggestions, movePlayerBetweenDays, getDateRange,
+  getSuggestionPoolIds, availableSuggestions, pickSuggestion,
+} from "./helpers";
 import { getTodayString } from "../../utils/dates";
 import type { DayState } from "./types";
 import type { Player } from "../../types";
@@ -19,7 +22,8 @@ function formatDate(dateStr: string): string {
 export default function ScheduleManager() {
   const [days, setDays] = useState<DayState[]>([]);
   const [usedPlayerIds, setUsedPlayerIds] = useState<Set<string>>(new Set());
-  const [thumbnails, setThumbnails] = useState<Map<string, string>>(new Map());
+  const [suggestionPool, setSuggestionPool] = useState<Player[]>([]);
+  const [suggestingRepeats, setSuggestingRepeats] = useState(false);
   const [scheduledPlayerLabels, setScheduledPlayerLabels] = useState<Map<string, string>>(new Map());
   const [expandedDate, setExpandedDate] = useState<string | null>(null);
   const [showPast, setShowPast] = useState(false);
@@ -28,15 +32,6 @@ export default function ScheduleManager() {
   const [dragOverDate, setDragOverDate] = useState<string | null>(null);
 
   const today = useMemo(() => getTodayString(), []);
-
-  const getRandomUnused = useCallback(
-    (excludeIds: Set<string>): Player | null => {
-      const available = SEED_PLAYERS.filter((p) => !excludeIds.has(p.id));
-      if (available.length === 0) return null;
-      return available[Math.floor(Math.random() * available.length)];
-    },
-    [],
-  );
 
   const loadSchedule = useCallback(async () => {
     setLoading(true);
@@ -58,41 +53,42 @@ export default function ScheduleManager() {
 
     const scheduleMap = new Map(rangeData.map((r) => [r.date, r.player_id]));
 
-    // Track IDs used by suggestions so we don't suggest the same player twice
-    const suggestionUsed = new Set(allUsedIds);
+    // Unused seeds, or once they are all used, the repeats the daily auto-pick would choose from
+    const { ids: poolIds, repeats } = getSuggestionPoolIds(SEED_PLAYERS.map((p) => p.id), allUsed);
 
     // Fetch fresh thumbnails from the database (seed data may have stale URLs)
     const thumbnails = await getPlayerThumbnails(SEED_PLAYERS.map((p) => p.id));
-    setThumbnails(thumbnails);
     const withFreshThumbs = (p: Player): Player =>
       thumbnails.has(p.id) ? { ...p, thumbnail: thumbnails.get(p.id)! } : p;
 
-    // Fetch any scheduled players not in SEED_PLAYERS from the database
-    const scheduledIds = [...scheduleMap.values()];
-    const unknownIds = scheduledIds.filter((id) => !SEED_PLAYERS.some((p) => p.id === id));
+    // Fetch any scheduled or suggestable players not in SEED_PLAYERS from the database
+    const isSeed = (id: string) => SEED_PLAYERS.some((p) => p.id === id);
+    const unknownIds = [...new Set([...scheduleMap.values(), ...poolIds])].filter((id) => !isSeed(id));
     const dbPlayers = unknownIds.length > 0 ? await getPlayersByIds(unknownIds) : new Map<string, Player>();
+    const resolve = (id: string): Player | null =>
+      SEED_PLAYERS.find((p) => p.id === id) ?? dbPlayers.get(id) ?? null;
+
+    const pool = poolIds.map(resolve).filter((p): p is Player => p !== null).map(withFreshThumbs);
+    setSuggestionPool(pool);
+    setSuggestingRepeats(repeats);
+
+    // Never suggest a player already assigned in the range, or the same player twice
+    const suggestionUsed = new Set(scheduleMap.values());
 
     const dayStates: DayState[] = dates.map((date) => {
       const assignedId = scheduleMap.get(date);
-      const assignedPlayer = assignedId
-        ? (SEED_PLAYERS.find((p) => p.id === assignedId) ?? dbPlayers.get(assignedId) ?? null)
-        : null;
+      const assignedPlayer = assignedId ? resolve(assignedId) : null;
 
       let suggestion: Player | null = null;
-      if (!assignedPlayer) {
-        suggestion = (() => {
-          const avail = SEED_PLAYERS.filter((p) => !suggestionUsed.has(p.id));
-          if (avail.length === 0) return null;
-          const pick = avail[Math.floor(Math.random() * avail.length)];
-          suggestionUsed.add(pick.id);
-          return pick;
-        })();
+      if (!assignedPlayer && date >= today) {
+        suggestion = pickSuggestion(pool, suggestionUsed);
+        if (suggestion) suggestionUsed.add(suggestion.id);
       }
 
       return {
         date,
         assignedPlayer: assignedPlayer ? withFreshThumbs(assignedPlayer) : null,
-        suggestion: suggestion ? withFreshThumbs(suggestion) : null,
+        suggestion,
       };
     });
 
@@ -150,13 +146,13 @@ export default function ScheduleManager() {
         const allSuggested = new Set(
           suggestionsAfter.map((s) => s.id),
         );
-        const exclude = new Set([...usedPlayerIds, ...allSuggested]);
+        const exclude = new Set(allSuggested);
         if (skippedId) exclude.add(skippedId);
         // Also exclude suggestions before the skipped date
         prev.filter((d) => d.date < date && d.suggestion).forEach((d) => {
           exclude.add(d.suggestion!.id);
         });
-        const newTail = getRandomUnused(exclude);
+        const newTail = pickSuggestion(availableSuggestions(suggestionPool, prev), exclude);
         const shifted = [...suggestionsAfter, newTail];
 
         let shiftIdx = 0;
@@ -171,7 +167,7 @@ export default function ScheduleManager() {
         });
       });
     },
-    [usedPlayerIds, getRandomUnused],
+    [suggestionPool],
   );
 
   const handleClear = useCallback(async (date: string) => {
@@ -210,7 +206,7 @@ export default function ScheduleManager() {
   }, [days, today, loadSchedule]);
 
   const handleThumbnailUpdated = useCallback((playerId: string, url: string) => {
-    setThumbnails((prev) => new Map(prev).set(playerId, url));
+    setSuggestionPool((prev) => prev.map((p) => (p.id === playerId ? { ...p, thumbnail: url } : p)));
     setDays((prev) =>
       prev.map((d) => ({
         ...d,
@@ -223,11 +219,8 @@ export default function ScheduleManager() {
   }, []);
 
   const handleShuffle = useCallback(() => {
-    const pool = SEED_PLAYERS
-      .filter((p) => !usedPlayerIds.has(p.id))
-      .map((p) => (thumbnails.has(p.id) ? { ...p, thumbnail: thumbnails.get(p.id)! } : p));
-    setDays((prev) => reshuffleSuggestions(prev, pool, today));
-  }, [usedPlayerIds, thumbnails, today]);
+    setDays((prev) => reshuffleSuggestions(prev, availableSuggestions(suggestionPool, prev), today));
+  }, [suggestionPool, today]);
 
   if (loading) {
     return <p className="text-gray-400 text-center py-8">Loading schedule...</p>;
@@ -239,7 +232,9 @@ export default function ScheduleManager() {
         <h2 className="text-lg font-semibold">
           Daily Schedule
           <span className="text-gray-400 text-sm font-normal ml-2">
-            {SEED_PLAYERS.length - usedPlayerIds.size} seed players remaining
+            {suggestingRepeats
+              ? "All seed players used: suggesting repeats"
+              : `${SEED_PLAYERS.filter((p) => !usedPlayerIds.has(p.id)).length} seed players remaining`}
           </span>
         </h2>
         <button
@@ -356,7 +351,9 @@ export default function ScheduleManager() {
                         </svg>
                       </a>
                       {isSuggestion && (
-                        <span className="text-yellow-500/70 text-xs ml-2">suggestion</span>
+                        <span className="text-yellow-500/70 text-xs ml-2">
+                          {usedPlayerIds.has(player.id) ? "repeat suggestion" : "suggestion"}
+                        </span>
                       )}
                       <div className="text-xs text-gray-400">{player.nationality}</div>
                     </div>
@@ -368,7 +365,7 @@ export default function ScheduleManager() {
                     </svg>
                   </button>
                 ) : (
-                  <span className="flex-1 text-gray-500 text-sm italic">No players available</span>
+                  <span className="flex-1 text-gray-500 text-sm italic">{isPast ? "Not played" : "No players available"}</span>
                 )}
 
                 {/* Actions */}
