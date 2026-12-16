@@ -71,7 +71,7 @@ src/
         index.tsx
     Admin/              — Admin interface (auth-protected)
       index.tsx, types.ts, constants.ts
-      ScheduleManager.tsx — Daily schedule curation with search
+      ScheduleManager.tsx — Daily schedule curation with search; suggests unused seeds, or once they run out the same repeats the daily auto-pick uses (`getSuggestionPoolIds` in `helpers.ts`)
       PlayerClubList.tsx  — Club history editor (reorder, hide, loan/youth flags, crests)
       AutoCleanPanel.tsx  — "Auto-clean": current vs Wikipedia-suggested history, accept all or per row
       clubHistoryCleanup.ts — Pure infobox parser + diff (loan splits, youth hiding, current club, review notes)
@@ -104,7 +104,7 @@ src/
     clubNames.ts        — Club name normalization
     clubSpells.ts       — canMergeLoanStatus: the loan-merge rule shared by sortAndMergeTeams and mergeConsecutiveClubs
   data/
-    seedPlayers.ts      — 107 seed players for daily puzzle (TransferMarkt IDs)
+    seedPlayers.ts      — 254 seed players for daily puzzle (TransferMarkt IDs)
 scripts/
   import-transfermarkt.ts — Import players/transfers from TransferMarkt CSVs (--all for full dataset)
   backfill-wikidata.ts    — Backfill missing club history from Wikidata SPARQL API
